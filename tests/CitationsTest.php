@@ -16,10 +16,12 @@
 
 namespace APP\plugins\generic\citations\tests;
 
+use APP\plugins\generic\citations\classes\client\CitationsHttpClient;
 use APP\plugins\generic\citations\classes\processor\CrossrefProcessor;
 use APP\plugins\generic\citations\classes\processor\EuropePmcProcessor;
 use APP\plugins\generic\citations\classes\processor\ScopusProcessor;
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
@@ -27,7 +29,9 @@ use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PKP\core\Registry;
 use PKP\tests\PKPTestCase;
+use Psr\Http\Message\RequestInterface;
 
+#[CoversClass(CitationsHttpClient::class)]
 #[CoversClass(CrossrefProcessor::class)]
 #[CoversClass(ScopusProcessor::class)]
 class CitationsTest extends PKPTestCase
@@ -178,6 +182,101 @@ class CitationsTest extends PKPTestCase
 
         $this->assertSame(0, $result['count']);
         $this->assertSame([], $result['citations']);
+    }
+
+    /**
+     * Runs the callback with the PHP error log sent to a file of its own and
+     * returns what was written there.
+     */
+    private function captureErrorLog(callable $callback): string
+    {
+        $file = tempnam(sys_get_temp_dir(), 'citations-log-');
+        $previous = ini_set('error_log', $file);
+        try {
+            $callback();
+        } finally {
+            ini_set('error_log', (string) $previous);
+        }
+        $log = (string) file_get_contents($file);
+        unlink($file);
+        return $log;
+    }
+
+    /**
+     * Asserts that a log line names the service and keeps every secret of the
+     * request out — values and the names of the parameters that carry them.
+     */
+    private function assertLogHasNoSecrets(string $log, string $host, array $secrets): void
+    {
+        $this->assertNotSame('', $log, 'the failure is still logged');
+        $this->assertStringContainsString($host, $log);
+        foreach ($secrets as $secret) {
+            $this->assertStringNotContainsString($secret, $log);
+            $this->assertStringNotContainsString(rawurlencode($secret), $log);
+        }
+        foreach (['usr=', 'pwd=', 'apiKey=', '?'] as $part) {
+            $this->assertStringNotContainsString($part, $log, 'no query string may reach the log');
+        }
+    }
+
+    public function testCrossrefRefusingTheCredentialsLogsTheStatusButNotThePassword(): void
+    {
+        $settings = ['crossrefUser' => 'depositor@example.org', 'crossrefPwd' => 'S3cr3t&Pass', 'showList' => true];
+        $this->mockClient([new Response(401, [], 'Unauthorized: depositor@example.org / S3cr3t&Pass')]);
+
+        $result = null;
+        $log = $this->captureErrorLog(function () use ($settings, &$result) {
+            $result = (new CrossrefProcessor())->process(self::DOI, $settings);
+        });
+
+        $this->assertSame(0, $result['count']);
+        $this->assertLogHasNoSecrets($log, 'doi.crossref.org/servlet/getForwardLinks', ['depositor@example.org', 'S3cr3t&Pass']);
+        $this->assertStringContainsString('401', $log, 'the status code is what the journal manager needs');
+    }
+
+    public function testScopusRefusingTheKeyLogsTheStatusButNotTheKey(): void
+    {
+        $this->mockClient([new Response(403, [], '{"error":"Invalid API key"}')]);
+
+        $log = $this->captureErrorLog(function () {
+            (new ScopusProcessor())->process(self::DOI, ['scopusKey' => 'abcdef0123456789secretkey', 'showList' => true]);
+        });
+
+        $this->assertLogHasNoSecrets($log, 'api.elsevier.com/content/search/scopus', ['abcdef0123456789secretkey']);
+        $this->assertStringContainsString('403', $log);
+    }
+
+    public function testAServerErrorDoesNotLogTheBodyItSentBack(): void
+    {
+        // Some error pages repeat the request; the body never goes to the log.
+        $this->mockClient([new Response(500, [], 'Internal error while serving ?usr=depositor&pwd=S3cr3t')]);
+
+        $log = $this->captureErrorLog(function () {
+            (new CrossrefProcessor())->process(self::DOI, ['crossrefUser' => 'depositor', 'crossrefPwd' => 'S3cr3t', 'showList' => false]);
+        });
+
+        $this->assertLogHasNoSecrets($log, 'doi.crossref.org', ['S3cr3t', 'depositor']);
+        $this->assertStringContainsString('500', $log);
+    }
+
+    public function testANetworkFailureLogsTheCurlErrorButNotTheUrl(): void
+    {
+        // cURL's own message, as Guzzle builds it, ends with the whole URL.
+        $this->mockClient([function (RequestInterface $request) {
+            throw new ConnectException(
+                'cURL error 28: Operation timed out (see https://curl.haxx.se/libcurl/c/libcurl-errors.html) for ' . $request->getUri(),
+                $request,
+                null,
+                ['errno' => 28]
+            );
+        }]);
+
+        $log = $this->captureErrorLog(function () {
+            (new CrossrefProcessor())->process(self::DOI, ['crossrefUser' => 'depositor', 'crossrefPwd' => 'S3cr3t', 'showList' => false]);
+        });
+
+        $this->assertLogHasNoSecrets($log, 'doi.crossref.org', ['S3cr3t', 'depositor']);
+        $this->assertStringContainsString('cURL error 28', $log);
     }
 
     public function testEveryRequestGoesThroughTheApplicationClient(): void

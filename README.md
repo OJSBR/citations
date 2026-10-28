@@ -1,10 +1,10 @@
 # Citations (Scopus / Crossref) — OJS 3.5 plugin
 
 [![OJS](https://img.shields.io/badge/OJS-3.5-brightgreen)](https://pkp.sfu.ca/ojs/)
-[![Version](https://img.shields.io/badge/version-3.5.0.2-blue)](version.xml)
+[![Version](https://img.shields.io/badge/version-3.5.0.3-blue)](version.xml)
 [![License](https://img.shields.io/badge/license-GPL--3.0-lightgrey)](LICENSE)
 
-**⬇️ Install package:** [OJS 3.5](https://github.com/OJSBR/citations/releases/download/3.5.0.2/citations-3.5.0.2.tar.gz) — or browse all [Releases](../../releases).
+**⬇️ Install package:** [OJS 3.5](https://github.com/OJSBR/citations/releases/download/3.5.0.3/citations-3.5.0.3.tar.gz) — or browse all [Releases](../../releases).
 
 Shows, on the article (and preprint) landing page, the **total number of citations** and the
 **list of citing works**, gathered from **Crossref Cited-by**, **Scopus**, **Europe PMC** and
@@ -19,11 +19,19 @@ Shows, on the article (and preprint) landing page, the **total number of citatio
 > New features belong upstream first.
 > See [Credits & acknowledgements](#credits--acknowledgements).
 
+> [!WARNING]
+> **Security fix in 3.5.0.3 — update and rotate your credentials.** Releases 3.5.0.0 to 3.5.0.2
+> wrote every failed request to the PHP error log **with its full URL**, and that URL carries the
+> Crossref depositor **user and password** and the **Scopus API key** in its query string. If you
+> ran any of them, update, then change the Crossref password and the Scopus key and purge the old
+> lines from the PHP error logs. From 3.5.0.3 on the log only says which service failed, the path
+> and the HTTP status or cURL error code — never the query string nor the body of the answer.
+
 ## Compatibility & branches
 
 | OJS version | Branch | Plugin release |
 |-------------|--------|----------------|
-| OJS/OPS 3.5.x | [`stable-3_5_0`](../../tree/stable-3_5_0) *(default)* | 3.5.0.2 |
+| OJS/OPS 3.5.x | [`stable-3_5_0`](../../tree/stable-3_5_0) *(default)* | 3.5.0.3 |
 | OJS/OPS 3.4.x | [`stable-3_4_0`](../../tree/stable-3_4_0) *(upstream mirror)* | 3.4.0.1 |
 
 Requires PHP 8.2+. Tested on OJS 3.5.0-3 and 3.5.0-5.
@@ -119,7 +127,9 @@ branch plus the smallest set of changes needed to run:
   violating the method's `array` return type.
 * Initialises `$result` in `CitationsHandler::get()` (undefined variable when no provider matched).
 * Replaces a `Monolog\Logger` built with **no handlers** — every Guzzle failure was being
-  swallowed silently — with `error_log()`.
+  swallowed silently — with `error_log()`. Since 3.5.0.3 the line holds only the service's host and
+  path and the HTTP status or cURL error code: the query string, which carries the Crossref
+  password and the Scopus key, never reaches the log.
 * 3.5 house style: `[]` array syntax, first-class callables in `Hook::add()`, and
   `Hook::CONTINUE` / `Hook::ABORT` instead of bare booleans.
 * Locales: added `pt_BR`, `fr` and `it` (PKP 3.5 resolves `fr`, not `fr_FR`), for seven in total.
@@ -131,10 +141,14 @@ The processors, templates, CSS and JavaScript are untouched upstream code.
 - **PHPUnit** (`tests/`): what the plugin makes of the answers of Crossref and Scopus — the count,
   the list built only when the journal asked for it, an answer that is not the expected XML or JSON,
   and the requests it sends, against a mocked HTTP client. Without credentials no request is made at
-  all.
+  all. A refused password or key (HTTP 401/403), a server error whose body repeats the request and a
+  network failure are each logged with the status or cURL code and without the Crossref user and
+  password, the Scopus key or any query string.
 - **Cypress** (`cypress/tests/functional/`): enables the plugin, checks that the article page carries
   the block at most once, that the citations endpoint answers JSON, and that the page comes out
   untouched while the plugin is off. Nothing is asked of Crossref or Scopus.
+- Both run in PKP's continuous integration (`.github/actions/tests.sh`), OJS × PHP 8.2/8.3 ×
+  MySQL/PostgreSQL.
 - Verified on OJS 3.5.0.3.
 
 Tests are kept in the repository and are not part of the release package.
@@ -177,6 +191,14 @@ obtidos no **Crossref Cited-by**, na **Scopus**, no **Europe PMC** e no **Google
 > JavaScript são deles. Esta branch apenas leva esse trabalho adiante para o **OJS 3.5**, versão
 > que o projeto original ainda não cobre — manutenção da **[OJSBR](https://ojsbr.com)**.
 > Funcionalidade nova deve ir primeiro para o repositório original.
+
+> [!WARNING]
+> **Correção de segurança na 3.5.0.3 — atualize e troque as credenciais.** As versões 3.5.0.0 a
+> 3.5.0.2 gravavam no log de erros do PHP toda requisição que falhava **com a URL inteira**, e essa
+> URL leva o **usuário e a senha** de depositante da Crossref e a **chave da API da Scopus**. Quem
+> usou alguma delas deve atualizar, trocar a senha da Crossref e a chave da Scopus e apagar as linhas
+> antigas dos logs de erro do PHP. A partir da 3.5.0.3 o log diz só qual serviço falhou, o caminho e
+> o código HTTP ou do cURL — nunca a query string nem o corpo da resposta.
 
 ### O que ele faz
 
@@ -243,10 +265,14 @@ o JavaScript são código original, intocado.
 - **PHPUnit** (`tests/`): o que o plugin faz das respostas da Crossref e da Scopus — a contagem, a
   lista montada só quando a revista pediu, uma resposta que não é o XML ou o JSON esperado, e as
   requisições que ele envia, contra um cliente HTTP simulado. Sem credenciais, nenhuma requisição é
-  feita.
+  feita. Senha ou chave recusada (HTTP 401/403), erro do servidor cujo corpo repete a requisição e
+  falha de rede vão para o log com o código HTTP ou do cURL e sem o usuário e a senha da Crossref, a
+  chave da Scopus ou qualquer query string.
 - **Cypress** (`cypress/tests/functional/`): liga o plugin, confere que a página do artigo traz o
   bloco no máximo uma vez, que o endpoint responde JSON e que a página sai intacta com o plugin
   desligado. Nada é pedido à Crossref nem à Scopus.
+- Os dois rodam na integração contínua da PKP (`.github/actions/tests.sh`), OJS × PHP 8.2/8.3 ×
+  MySQL/PostgreSQL.
 - Verificado no OJS 3.5.0.3.
 
 Os testes ficam no repositório e não fazem parte do pacote da release.
